@@ -14,6 +14,7 @@ import SettingsDashboard from './pages/settings-dashboard';
 import CampaignPerformance from './pages/campaign-performance';
 import EmailConfiguration from './pages/email-configuration';
 import BillingPage from './pages/billing';
+import AuthCallback from './pages/auth-callback';
 
 const Routes = () => {
   return (
@@ -85,6 +86,9 @@ const Routes = () => {
                 </ProtectedRoute>
               }
             />
+
+            {/* Auth Callback */}
+            <Route path="/auth/callback" element={<AuthCallback />} />
 
             {/* 404 Not Found */}
             <Route path="*" element={<NotFound />} />

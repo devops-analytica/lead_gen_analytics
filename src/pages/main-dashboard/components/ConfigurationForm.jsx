@@ -37,7 +37,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
   const [emailData, setEmailData] = useState({ subject: '', content: '' });
   const [emailErrors, setEmailErrors] = useState({});
   const [modifyWithAI, setModifyWithAI] = useState(false);
-  const [canModifyWithAI, setCanModifyWithAI] = useState(null); // null=loading, 0=no, 1=yes
+  const [aiContent, setAiContent] = useState('');
   const [savedEmailContents, setSavedEmailContents] = useState([]);
   const [selectedSavedContentId, setSelectedSavedContentId] = useState(null);
   const [isContentEdited, setIsContentEdited] = useState(false);
@@ -50,6 +50,12 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
   const [contentLinkUrl, setContentLinkUrl] = useState('https://');
   const [contentSavedRange, setContentSavedRange] = useState(null);
   const [contentLinkPopoverPos, setContentLinkPopoverPos] = useState({ top: 0, left: 0 });
+
+  // File upload state
+  const [uploadedFile, setUploadedFile] = useState(null);
+  const [parsedFileLeads, setParsedFileLeads] = useState([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef(null);
 
   // Error popup state
   const [showErrorPopup, setShowErrorPopup] = useState(false);
@@ -74,9 +80,6 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
       .then(data => setPreviewSignature(data?.signature_html || ''))
       .catch(() => {});
 
-    apiGet(`/modify-content-check/${user.user_id}`)
-      .then(data => setCanModifyWithAI(data?.result ?? 0))
-      .catch(() => setCanModifyWithAI(0));
   }, [user?.user_id]);
 
   const industryOptions = [
@@ -110,21 +113,23 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
       newErrors.name = 'Please enter a campaign name';
     }
 
-    if (!formData?.industry) {
-      newErrors.industry = 'Please select an industry';
-    }
+    if (!uploadedFile) {
+      if (!formData?.industry) {
+        newErrors.industry = 'Please select an industry';
+      }
 
-    if (!formData?.location) {
-      newErrors.location = 'Please select a location';
-    }
+      if (!formData?.location) {
+        newErrors.location = 'Please select a location';
+      }
 
-    if (!formData?.jobTitles?.trim()) {
-      newErrors.jobTitles = 'Please enter at least one job title';
-    }
+      if (!formData?.jobTitles?.trim()) {
+        newErrors.jobTitles = 'Please enter at least one job title';
+      }
 
-    const noOfTargets = parseInt(formData?.no_of_targets);
-    if (!noOfTargets || noOfTargets < 1 || noOfTargets > 1000) {
-      newErrors.no_of_targets = 'Number of targets must be between 1 and 1000';
+      const noOfTargets = parseInt(formData?.no_of_targets);
+      if (!noOfTargets || noOfTargets < 1 || noOfTargets > 1000) {
+        newErrors.no_of_targets = 'Number of targets must be between 1 and 1000';
+      }
     }
 
     setErrors(newErrors);
@@ -137,34 +142,62 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
     setIsSubmitting(true);
 
     try {
-      // 1. Resolve labels for the backend
-      const industryLabel = industryOptions.find(o => o.value === formData.industry)?.label || formData.industry;
-      const countryLabel = locationOptions.find(o => o.value === formData.location)?.label || formData.location;
-      const jobTitlesArray = formData.jobTitles.split(',').map(t => t.trim()).filter(Boolean);
-
-      // Split job titles into Apollo seniority keys vs. actual titles
       const APOLLO_SENIORITY_KEYS = new Set([
         'owner', 'founder', 'c_suite', 'vp', 'director',
         'manager', 'head', 'senior', 'entry', 'intern'
       ]);
-      const personSeniorities = jobTitlesArray.filter(t => APOLLO_SENIORITY_KEYS.has(t.toLowerCase()));
-      const personTitles = jobTitlesArray.filter(t => !APOLLO_SENIORITY_KEYS.has(t.toLowerCase()));
+
+      // 1. Build campaign payload — file-upload mode uses only the campaign name
+      let campaignPayload;
+      let n8nPayload;
+
+      if (uploadedFile) {
+        campaignPayload = {
+          name: formData.name,
+          campaign_type: 'lead_generation',
+          industry: null,
+          area: null,
+          city: null,
+          state: null,
+          country: null,
+          job_titles: [],
+          requested_leads: parsedFileLeads.length || 0,
+          status: 'pending',
+          black_listed_domains: [],
+        };
+      } else {
+        // 1. Resolve labels for the backend
+        const industryLabel = industryOptions.find(o => o.value === formData.industry)?.label || formData.industry;
+        const countryLabel = locationOptions.find(o => o.value === formData.location)?.label || formData.location;
+        const jobTitlesArray = formData.jobTitles.split(',').map(t => t.trim()).filter(Boolean);
+        const personSeniorities = jobTitlesArray.filter(t => APOLLO_SENIORITY_KEYS.has(t.toLowerCase()));
+        const personTitles = jobTitlesArray.filter(t => !APOLLO_SENIORITY_KEYS.has(t.toLowerCase()));
+
+        campaignPayload = {
+          name: formData.name,
+          campaign_type: 'lead_generation',
+          industry: industryLabel,
+          area: formData.area || '',
+          city: formData.city || '',
+          state: '',
+          country: countryLabel,
+          job_titles: jobTitlesArray,
+          requested_leads: parseInt(formData.no_of_targets) || 100,
+          status: 'pending',
+          black_listed_domains: blacklistedDomains,
+        };
+
+        n8nPayload = {
+          ...formData,
+          campaign_id: null, // filled after campaign creation
+          user_id: user.user_id,
+          blacklisted_domains: blacklistedDomains,
+          person_seniorities: personSeniorities,
+          person_titles: personTitles,
+        };
+      }
 
       // 2. Create campaign in database
-      const campaignPayload = {
-        name: formData.name,
-        campaign_type: 'lead_generation',
-        industry: industryLabel,
-        area: formData.area || '',
-        city: formData.city || '',
-        state: '',
-        country: countryLabel,
-        job_titles: jobTitlesArray,
-        requested_leads: parseInt(formData.no_of_targets) || 100,
-        status: 'pending',
-        black_listed_domains: blacklistedDomains,
-      };
-
       const campaignResult = await apiPost(`/campaigns/${user.user_id}`, campaignPayload);
       console.log('Campaign created:', campaignResult);
 
@@ -177,69 +210,109 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
         onSubmit(formData, campaignResult);
       }
 
-      // 3. Start n8n scraping
-      const n8nPayload = {
-        ...formData,
-        campaign_id: campaignId,
-        user_id: user.user_id,
-        blacklisted_domains: blacklistedDomains,
-        person_seniorities: personSeniorities,
-        person_titles: personTitles,
-      };
+      if (uploadedFile) {
+        // 3. For file uploads: map CSV rows to Lead format and insert via /lead-scraping (skip n8n)
 
-      const resp = await fetch('https://n8n.analytica-data.com/webhook-test/form-submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(n8nPayload)
-      });
+        const leads = parsedFileLeads.map(row => {
+          // Case-insensitive, BOM-stripped, whitespace-trimmed key lookup
+          const get = (key) => {
+            const needle = key.toLowerCase();
+            const match = Object.keys(row).find(k =>
+              k.replace(/^\uFEFF/, '').trim().toLowerCase() === needle
+            );
+            return match ? (row[match] || null) : null;
+          };
+          return {
+            Employee_Name: get('name') || '',
+            Work_Email: get('email'),
+            Company: get('company name') || get('company') || '',
+            Work_Mobile_No: null,
+            Category: get('industry') || get('category'),
+            Position: get('title') || get('position'),
+            Email_Status: get('email status'),
+            Website: get('wesite') || get('website'),
+            Domain: null,
+            Location: get('location'),
+            Address: null,
+            Promotion_Status: null,
+          };
+        });
 
-      let result = null;
-      try { result = await resp.json(); } catch (_) { result = null; }
+        const leadResult = await apiPost('/lead-scraping', {
+          user_id: user.user_id,
+          campaign_id: campaignId,
+          leads,
+        });
+        console.log('Leads inserted:', leadResult);
 
-      if (!resp.ok) {
-        console.error('Webhook responded with error', resp.status, result);
-        setShowForm(true);
-        setShowErrorPopup(true);
-      } else {
-        // 4. Map n8n employees to Lead format for /lead-scraping
-        const employees = Array.isArray(result) ? result : (result?.employees || []);
-        if (employees.length === 0) {
+        if (!leadResult?.inserted_leads?.length) {
           setShowForm(true);
           setShowErrorPopup(true);
-        } else if (employees.length > 0) {
-          // n8n wraps each item under a `json` key
-          const leads = employees.map(item => {
-            const emp = item.json || item;
-            return {
-              Employee_Name: emp['Employee Name'] || emp.Employee_Name || emp.employee_name || '',
-              Work_Email: emp['Work Email'] || emp.Work_Email || emp.work_email || null,
-              Company: emp.Company || emp.company_name || emp.company || '',
-              Work_Mobile_No: emp['Work Mobile No.'] || emp.Work_Mobile_No || emp.work_mobile_no || emp.phone || null,
-              Category: emp.Category || emp.category || null,
-              Position: emp.Position || emp.position || null,
-              Email_Status: emp['Email Status'] || emp.Email_Status || emp.email_status || null,
-              Website: emp.Website || emp.website || null,
-              Domain: emp.Domain || emp.domain || null,
-              Location: emp.Location || emp.location || null,
-              Address: emp.Address || emp.address || null,
-              Promotion_Status: emp['Promotion Status'] || emp.Promotion_Status || emp.promotion_status || null,
-            };
-          });
-
-          // 5. Insert leads via /lead-scraping endpoint
-          const leadResult = await apiPost('/lead-scraping', {
-            user_id: user.user_id,
-            campaign_id: campaignId,
-            leads
-          });
-          console.log('Leads inserted:', leadResult);
-
-          // 6. Show inserted leads in pending list
-          setPendingLeads(leadResult?.inserted_leads || []);
+        } else {
+          setPendingLeads(leadResult.inserted_leads);
           setSelectedEmployees([]);
           setActiveView('pending');
           setShowForm(false);
           setShowList(true);
+        }
+      } else {
+        // 3. For manual entry: send to n8n webhook for scraping
+        n8nPayload = { ...n8nPayload, campaign_id: campaignId };
+
+        const resp = await fetch('https://n8n.analytica-data.com/webhook-test/form-submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(n8nPayload)
+        });
+
+        let result = null;
+        try { result = await resp.json(); } catch (_) { result = null; }
+
+        if (!resp.ok) {
+          console.error('Webhook responded with error', resp.status, result);
+          setShowForm(true);
+          setShowErrorPopup(true);
+        } else {
+          // 4. Map n8n employees to Lead format for /lead-scraping
+          const employees = Array.isArray(result) ? result : (result?.employees || []);
+          if (employees.length === 0) {
+            setShowForm(true);
+            setShowErrorPopup(true);
+          } else if (employees.length > 0) {
+            // n8n wraps each item under a `json` key
+            const leads = employees.map(item => {
+              const emp = item.json || item;
+              return {
+                Employee_Name: emp['Employee Name'] || emp.Employee_Name || emp.employee_name || '',
+                Work_Email: emp['Work Email'] || emp.Work_Email || emp.work_email || null,
+                Company: emp.Company || emp.company_name || emp.company || '',
+                Work_Mobile_No: emp['Work Mobile No.'] || emp.Work_Mobile_No || emp.work_mobile_no || emp.phone || null,
+                Category: emp.Category || emp.category || null,
+                Position: emp.Position || emp.position || null,
+                Email_Status: emp['Email Status'] || emp.Email_Status || emp.email_status || null,
+                Website: emp.Website || emp.website || null,
+                Domain: emp.Domain || emp.domain || null,
+                Location: emp.Location || emp.location || null,
+                Address: emp.Address || emp.address || null,
+                Promotion_Status: emp['Promotion Status'] || emp.Promotion_Status || emp.promotion_status || null,
+              };
+            });
+
+            // 5. Insert leads via /lead-scraping endpoint
+            const leadResult = await apiPost('/lead-scraping', {
+              user_id: user.user_id,
+              campaign_id: campaignId,
+              leads
+            });
+            console.log('Leads inserted:', leadResult);
+
+            // 6. Show inserted leads in pending list
+            setPendingLeads(leadResult?.inserted_leads || []);
+            setSelectedEmployees([]);
+            setActiveView('pending');
+            setShowForm(false);
+            setShowList(true);
+          }
         }
       }
     } catch (err) {
@@ -279,6 +352,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
           subject: emailData.subject,
           body: emailData.content,
           modify_with_ai: modifyWithAI,
+          ai_content: modifyWithAI && aiContent.trim() ? aiContent.trim() : null,
         });
         emailContentId = emailContentResult?.email_content?.id;
       }
@@ -343,16 +417,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
     setIsContentEdited(false);
     setSavedEmailContents([]);
     setModifyWithAI(false);
-
-    // Re-check if user can modify with AI (they may have updated About info)
-    if (user?.user_id) {
-      try {
-        const checkRes = await apiGet(`/modify-content-check/${user.user_id}`);
-        setCanModifyWithAI(checkRes?.result ?? 0);
-      } catch (_) {
-        setCanModifyWithAI(0);
-      }
-    }
+    setAiContent('');
 
     setShowEmailModal(true);
     if (campaignId && user?.user_id) {
@@ -469,6 +534,59 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
       `<span style="background:#f0f4ff;color:#1155CC;border-radius:3px;padding:0 3px;">${param}</span><span style="color:inherit;background:none;">\u200B</span>`
     );
     syncContent();
+  };
+
+  const parseCSVText = (text) => {
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    if (lines.length < 2) return [];
+    const parseRow = (line) => {
+      const cols = [];
+      let cur = '', inQuote = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') { inQuote = !inQuote; }
+        else if (ch === ',' && !inQuote) { cols.push(cur.trim()); cur = ''; }
+        else { cur += ch; }
+      }
+      cols.push(cur.trim());
+      return cols;
+    };
+    const headers = parseRow(lines[0]);
+    return lines.slice(1).map(line => {
+      const vals = parseRow(line);
+      const obj = {};
+      headers.forEach((h, i) => { obj[h] = vals[i] || ''; });
+      return obj;
+    });
+  };
+
+  const handleFileUpload = async (file) => {
+    if (!file) return;
+    const ext = file.name.split('.').pop().toLowerCase();
+    try {
+      let rows = [];
+      if (ext === 'csv') {
+        const text = await file.text();
+        rows = parseCSVText(text);
+      } else if (ext === 'xlsx' || ext === 'xls') {
+        const { read, utils } = await import('xlsx');
+        const buffer = await file.arrayBuffer();
+        const wb = read(buffer);
+        rows = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+      } else {
+        return;
+      }
+      setUploadedFile(file);
+      setParsedFileLeads(rows);
+    } catch (err) {
+      console.error('Failed to parse file:', err);
+    }
+  };
+
+  const clearUploadedFile = () => {
+    setUploadedFile(null);
+    setParsedFileLeads([]);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleInputChange = (field, value) => {
@@ -693,6 +811,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
                 setShowList(false);
                 setSelectedEmployees([]);
                 setActiveView('pending');
+                clearUploadedFile();
               }}
               className="sm:w-auto"
             >
@@ -722,9 +841,10 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.industry}
               onChange={(value) => handleInputChange('industry', value)}
               error={errors?.industry}
-              required
+              required={!uploadedFile}
               searchable
               placeholder="Choose an industry"
+              disabled={!!uploadedFile}
             />
 
             <Input
@@ -734,6 +854,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.area}
               onChange={(e) => handleInputChange('area', e?.target?.value)}
               error={errors?.area}
+              disabled={!!uploadedFile}
             />
 
             <Input
@@ -743,6 +864,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.city}
               onChange={(e) => handleInputChange('city', e?.target?.value)}
               error={errors?.city}
+              disabled={!!uploadedFile}
             />
 
             <Select
@@ -751,9 +873,10 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.location}
               onChange={(value) => handleInputChange('location', value)}
               error={errors?.location}
-              required
+              required={!uploadedFile}
               searchable
               placeholder="Choose a location"
+              disabled={!!uploadedFile}
             />
 
             <Input
@@ -763,7 +886,8 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.jobTitles}
               onChange={(e) => handleInputChange('jobTitles', e?.target?.value)}
               error={errors?.jobTitles}
-              required
+              required={!uploadedFile}
+              disabled={!!uploadedFile}
             />
 
             <Input
@@ -773,13 +897,14 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               value={formData?.no_of_targets}
               onChange={(e) => handleInputChange('no_of_targets', e?.target?.value)}
               error={errors?.no_of_targets}
-              required
+              required={!uploadedFile}
               min="1"
               max="1000"
+              disabled={!!uploadedFile}
             />
 
             {/* Domain Blacklist */}
-            <div className="flex flex-col gap-2">
+            <div className={`flex flex-col gap-2 ${uploadedFile ? 'opacity-40 pointer-events-none' : ''}`}>
               <label className="text-sm font-medium text-foreground">Blacklisted Domains</label>
               <div className="flex gap-2">
                 <input
@@ -852,6 +977,53 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
               )}
             </div>
 
+            {/* File Upload Drop Zone */}
+            <div className="flex flex-col gap-2">
+              <label className="text-sm font-medium text-foreground">Upload Leads File <span className="text-muted-foreground font-normal">(optional)</span></label>
+              <div
+                className={`border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-colors ${
+                  isDragOver ? 'border-primary bg-primary/5' : uploadedFile ? 'border-success/60 bg-success/5' : 'border-border hover:border-primary/50'
+                }`}
+                onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={(e) => { e.preventDefault(); setIsDragOver(false); handleFileUpload(e.dataTransfer.files[0]); }}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,.xlsx,.xls"
+                  className="hidden"
+                  onChange={(e) => handleFileUpload(e.target.files[0])}
+                />
+                {uploadedFile ? (
+                  <div className="flex items-center justify-center gap-2">
+                    <Icon name="FileCheck" size={16} color="var(--color-success)" />
+                    <span className="text-sm text-foreground font-medium truncate max-w-xs">{uploadedFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); clearUploadedFile(); }}
+                      className="ml-1 text-muted-foreground hover:text-error transition-colors shrink-0"
+                      aria-label="Remove file"
+                    >
+                      <Icon name="X" size={14} />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-1.5">
+                    <Icon name="Upload" size={20} color="var(--color-muted-foreground)" />
+                    <p className="text-sm text-muted-foreground">Drop a CSV or Excel file here, or <span className="text-primary">browse</span></p>
+                    <p className="text-xs text-muted-foreground">.csv, .xlsx, .xls &mdash; columns: name, email, company, etc.</p>
+                  </div>
+                )}
+              </div>
+              {uploadedFile && (
+                <p className="text-xs text-muted-foreground">
+                  <span className="text-success font-medium">{parsedFileLeads.length} rows loaded.</span> Other fields are disabled &mdash; only Campaign Name is required.
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-col sm:flex-row gap-3 pt-4">
             <Button
               type="submit"
@@ -883,6 +1055,7 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
                 setBlacklistedDomains([]);
                 setDomainInput('');
                 setDomainInputError('');
+                clearUploadedFile();
               }}
               className="w-full sm:w-auto"
             >
@@ -1153,13 +1326,8 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (canModifyWithAI === 1) {
-                      setModifyWithAI(v => !v);
-                    }
-                  }}
-                  disabled={canModifyWithAI !== 1}
-                  className={`relative inline-flex items-center h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50 ${canModifyWithAI === 1 ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'} ${modifyWithAI ? 'bg-primary' : 'bg-border'}`}
+                  onClick={() => setModifyWithAI(v => !v)}
+                  className={`relative inline-flex items-center h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50 cursor-pointer ${modifyWithAI ? 'bg-primary' : 'bg-border'}`}
                   aria-checked={modifyWithAI}
                   role="switch"
                 >
@@ -1169,15 +1337,19 @@ const ConfigurationForm = ({ onSubmit, dashboardData = {} }) => {
                   />
                 </button>
               </div>
-              {canModifyWithAI === 1 && modifyWithAI && (
-                <p className="text-xs text-primary mt-1.5">
-                  Content will be modified with the information provided in the About section of Settings page.
-                </p>
-              )}
-              {canModifyWithAI === 0 && (
-                <p className="text-xs text-muted-foreground mt-1.5">
-                  First provide information in the About section of Settings page to enable this feature.
-                </p>
+              {modifyWithAI && (
+                <div className="mt-2 space-y-1.5">
+                  <textarea
+                    value={aiContent}
+                    onChange={e => setAiContent(e.target.value)}
+                    placeholder="Enter additional instructions for AI modification (optional)..."
+                    rows={3}
+                    className="w-full text-sm px-3 py-2 rounded-md border border-border bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
+                  />
+                  <p className="text-xs text-primary">
+                    Content will be modified with {aiContent.trim() ? 'the entered text' : 'details available in the About section of Settings page'}.
+                  </p>
+                </div>
               )}
             </div>
 

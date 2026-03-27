@@ -6,6 +6,7 @@ import Input from '../../components/ui/Input';
 import Icon from '../../components/AppIcon';
 import appLogo from '../../styles/images/logo.png';
 import { useAuth } from '../../context/AuthContext';
+import { supabase } from '../../utils/supabase';
 
 const API_URL = "https://lead-gen-analytics-backend.onrender.com";
 
@@ -100,6 +101,25 @@ const AuthenticationLogin = () => {
 
   const handleSignUpClick = () => {
     navigate('/authentication-signup');
+  };
+
+  const loginWithGoogle = async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin + '/auth/callback' }
+    });
+    if (error) console.log(error.message);
+  };
+
+  const loginWithMicrosoft = async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'azure',
+      options: {
+        redirectTo: window.location.origin + '/auth/callback',
+        scopes: 'email'
+      }
+    });
+    if (error) console.log(error.message);
   };
 
   return (
@@ -216,6 +236,7 @@ const AuthenticationLogin = () => {
                 variant="outline"
                 iconName="Mail"
                 iconPosition="left"
+                onClick={loginWithGoogle}
               >
                 Google
               </Button>
@@ -224,6 +245,7 @@ const AuthenticationLogin = () => {
                 variant="outline"
                 iconName="Building"
                 iconPosition="left"
+                onClick={loginWithMicrosoft}
               >
                 Microsoft
               </Button>

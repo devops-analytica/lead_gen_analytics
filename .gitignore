@@ -7,3 +7,11 @@ package-lock.json
 .idea/
 vite.config.*s.*
 .env
+.env.*
+\!.env.example
+backend/.env
+backend/.env.*
+\!backend/.env.example
+*.key
+*.pem
+*.p12
